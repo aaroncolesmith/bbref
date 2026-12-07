@@ -3,11 +3,18 @@ name: run bbref
 # on: [push]
 
 on:
-  # Cron to run once a day at 6am PT
+  # GitHub's cron is best-effort: runs start hours late or get dropped, so one daily run
+  # often left last night's games missing until the afternoon. Try every 2 hours from
+  # 10pm to 8am PT (06:00-16:00 UTC). The script only fetches missing box scores, so
+  # extra runs are cheap.
   schedule:
-    - cron: '0 13 * * *' # This is UTC time, so 6am PT is 1pm UTC
+    - cron: '17 6,8,10,12,14,16 * * *'
   # Allows the workflow to be triggered manually
   workflow_dispatch:
+
+# Never let two runs scrape and push at the same time.
+concurrency:
+  group: run-bbref
 
 jobs:
   build:
@@ -30,6 +37,23 @@ jobs:
         
       - name: Execute Python script # Run the run.py to get the latest data
         run: python scripts/bbref.py
+
+      # Don't commit a parquet file that was merely rewritten with the same data: with
+      # several runs a day that would bloat the repo's history.
+      - name: Discard unchanged data files
+        run: |
+          python - <<'PY'
+          import io, subprocess
+          import pandas as pd
+          for path in ['data/nba_games.parquet', 'data/nba_box_scores.parquet']:
+              old = pd.read_parquet(io.BytesIO(subprocess.check_output(['git', 'show', f'HEAD:{path}'])))
+              new = pd.read_parquet(path)
+              if old.reset_index(drop=True).equals(new.reset_index(drop=True)):
+                  subprocess.check_call(['git', 'checkout', '--', path])
+                  print(f'{path}: no new data')
+              else:
+                  print(f'{path}: changed ({len(old)} -> {len(new)} rows)')
+          PY
 
       - name: List files before push
         run: |
